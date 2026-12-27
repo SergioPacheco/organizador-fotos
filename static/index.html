@@ -27,7 +27,13 @@
         <option value="dated">Com data</option>
         <option value="undated">Sem data</option>
       </select>
-      <label for="album-filter">Álbum</label>
+      <label for="album-status-filter">Álbuns</label>
+      <select id="album-status-filter">
+        <option value="all">Todos</option>
+        <option value="with-album">Com álbum</option>
+        <option value="without-album">Sem álbum</option>
+      </select>
+      <label for="album-filter">Álbum específico</label>
       <select id="album-filter">
         <option value="">Todos os álbuns</option>
       </select>
@@ -56,6 +62,23 @@
     </aside>
 
     <section class="content" aria-labelledby="results-title">
+      <nav id="folder-breadcrumb" class="folder-breadcrumb" hidden aria-label="Pasta filtrada"></nav>
+      <section id="album-detail-view" class="album-detail" hidden aria-labelledby="album-detail-title">
+        <button id="album-detail-back" type="button">← Biblioteca</button>
+        <div class="album-detail-heading">
+          <img id="album-detail-cover" alt="">
+          <div>
+            <h2 id="album-detail-title">Álbum</h2>
+            <p id="album-detail-count"></p>
+          </div>
+        </div>
+        <div class="album-detail-actions">
+          <button id="album-detail-add" type="button">Selecionar fotos para adicionar</button>
+          <button id="album-detail-remove" type="button" disabled>Remover selecionadas</button>
+          <button id="album-detail-rename" type="button">Renomear</button>
+          <button id="album-detail-delete" type="button" class="danger">Excluir álbum</button>
+        </div>
+      </section>
       <div class="toolbar">
         <div>
           <h2 id="results-title">Fotos</h2>
@@ -63,11 +86,7 @@
           <button id="select-page" type="button">Selecionar página</button>
         </div>
         <div class="move-controls">
-          <label for="album-target">Adicionar seleção ao álbum</label>
-          <select id="album-target">
-            <option value="">Selecione um álbum</option>
-          </select>
-          <button id="add-album-button" type="button" disabled>Adicionar fotos</button>
+          <button id="add-to-album-button" type="button" disabled>Adicionar ao álbum</button>
           <button id="remove-album-button" type="button" disabled>Remover do álbum</button>
           <button id="delete-button" type="button" class="danger" disabled>Excluir</button>
           <button id="undo-button" type="button">Desfazer arquivo</button>
@@ -82,6 +101,14 @@
       <nav class="pagination" aria-label="Paginação das fotos">
         <button id="previous-page" type="button">← Anterior</button>
         <span id="page-status" role="status">Página 1</span>
+        <label for="page-size">Fotos por página</label>
+        <select id="page-size">
+          <option value="12" selected>12</option>
+          <option value="24">24</option>
+          <option value="36">36</option>
+          <option value="48">48</option>
+          <option value="60">60</option>
+        </select>
         <button id="next-page" type="button">Próxima →</button>
       </nav>
     </section>
@@ -133,6 +160,19 @@
       <div class="dialog-actions">
         <button value="cancel">Cancelar</button>
         <button id="folder-submit" value="confirm" class="primary">Salvar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="album-picker-dialog" aria-labelledby="album-picker-title">
+    <form method="dialog" class="dialog-card album-picker-card">
+      <h2 id="album-picker-title">Adicionar ao álbum</h2>
+      <p>Escolha um álbum para as fotos selecionadas.</p>
+      <ul id="album-picker-list" class="album-picker-list"></ul>
+      <button id="new-album-from-picker" type="button">+ Criar novo álbum</button>
+      <div class="dialog-actions">
+        <button value="cancel">Cancelar</button>
+        <button id="album-picker-confirm" value="confirm" class="primary" disabled>Adicionar fotos</button>
       </div>
     </form>
   </dialog>

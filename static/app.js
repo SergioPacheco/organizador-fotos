@@ -1,6 +1,6 @@
 const state = {
   page: 1,
-  limit: 60,
+  limit: 12,
   total: 0,
   totalPages: 1,
   selected: new Set(),
@@ -11,6 +11,7 @@ const state = {
   albumAction: null,
   pendingFolder: null,
   albums: [],
+  albumDetailId: null,
   folderFilter: '',
   folderAction: null,
   folderSource: null,
@@ -24,20 +25,27 @@ const $ = (selector) => document.querySelector(selector);
 const grid = $('#photo-grid');
 const searchInput = $('#search-input');
 const statusFilter = $('#status-filter');
+const albumStatusFilter = $('#album-status-filter');
 const albumFilter = $('#album-filter');
-const albumTarget = $('#album-target');
-const addAlbumButton = $('#add-album-button');
+const addToAlbumButton = $('#add-to-album-button');
+const moveControls = $('.move-controls');
 const removeAlbumButton = $('#remove-album-button');
 const deleteButton = $('#delete-button');
 const albumList = $('#album-list');
+const albumPickerList = $('#album-picker-list');
+const albumPickerDialog = $('#album-picker-dialog');
+const albumPickerConfirm = $('#album-picker-confirm');
+const newAlbumFromPicker = $('#new-album-from-picker');
 const createAlbumButton = $('#create-album-button');
 const undoAlbumButton = $('#undo-album-button');
 const folderList = $('#folder-list');
 const selectionStatus = $('#selection-status');
 const selectPageButton = $('#select-page');
 const folderStatus = $('#folder-status');
+const folderBreadcrumb = $('#folder-breadcrumb');
 const previousPageButton = $('#previous-page');
 const nextPageButton = $('#next-page');
+const pageSize = $('#page-size');
 const pageStatus = $('#page-status');
 const photoLoading = $('#photo-loading');
 const photoEmpty = $('#photo-empty');
@@ -45,6 +53,15 @@ const previewDialog = $('#preview-dialog');
 const confirmDialog = $('#confirm-dialog');
 const folderDialog = $('#folder-dialog');
 const albumDialog = $('#album-dialog');
+const albumDetailView = $('#album-detail-view');
+const albumDetailCover = $('#album-detail-cover');
+const albumDetailTitle = $('#album-detail-title');
+const albumDetailCount = $('#album-detail-count');
+const albumDetailAdd = $('#album-detail-add');
+const albumDetailRename = $('#album-detail-rename');
+const albumDetailDelete = $('#album-detail-delete');
+const albumDetailBack = $('#album-detail-back');
+const albumDetailRemove = $('#album-detail-remove');
 const rotateLeftButton = $('#rotate-left');
 const rotateRightButton = $('#rotate-right');
 const previousPhotoButton = $('#previous-photo');
@@ -64,8 +81,10 @@ function formatBytes(bytes) {
 function updateSelection() {
   const count = state.selected.size;
   selectionStatus.textContent = count ? `${count} foto(s) selecionada(s).` : 'Nenhuma foto selecionada.';
-  addAlbumButton.disabled = count === 0 || !albumTarget.value;
+  addToAlbumButton.disabled = count === 0;
+  moveControls.classList.toggle('has-selection', count > 0);
   removeAlbumButton.disabled = count === 0 || !albumFilter.value;
+  albumDetailRemove.disabled = count === 0 || !state.albumDetailId;
   deleteButton.disabled = count === 0;
   const visibleIds = [...document.querySelectorAll('.photo-card')].map((card) => Number(card.dataset.id));
   const allVisibleSelected = visibleIds.length > 0 && visibleIds.every((id) => state.selected.has(id));
@@ -75,6 +94,7 @@ function updateSelection() {
     card.classList.toggle('selected', selected);
     card.querySelector('input').checked = selected;
   });
+  if (albumPickerDialog?.open) updateAlbumPickerSelection();
 }
 
 function togglePageSelection() {
@@ -86,6 +106,13 @@ function togglePageSelection() {
   updateSelection();
 }
 
+
+function photoAlbumLabel(photo) {
+  if (!photo.albums?.length) return 'Sem álbum';
+  const visible = photo.albums.slice(0, 2).map((album) => album.title).join(' · ');
+  const extra = photo.albums.length > 2 ? ` +${photo.albums.length - 2}` : '';
+  return `Álbuns: ${visible}${extra}`;
+}
 
 function cardFor(photo) {
   const item = document.createElement('li');
@@ -102,6 +129,7 @@ function cardFor(photo) {
       <figcaption>
         <strong>${escapeHtml(photo.filename)}</strong>
         <small>${escapeHtml(photo.capture_date || 'Sem data')} · ${photo.gps ? 'GPS' : 'sem GPS'}</small>
+        <small class="photo-albums">${escapeHtml(photoAlbumLabel(photo))}</small>
       </figcaption>
     </figure>`;
   const checkbox = document.createElement('input');
@@ -165,6 +193,7 @@ async function loadPhotos(reset = false) {
     limit: String(state.limit),
     q: searchInput.value,
     status: statusFilter.value,
+    album_status: albumStatusFilter.value,
     album: albumFilter.value,
     folder: state.folderFilter,
   });
@@ -208,18 +237,67 @@ function changePage(direction) {
   loadPhotos().catch(reportError);
 }
 
+function updateAlbumDetail() {
+  const album = state.albums.find((item) => item.id === state.albumDetailId);
+  if (!album) return;
+  albumDetailTitle.textContent = album.title;
+  albumDetailCount.textContent = `${album.count.toLocaleString('pt-BR')} foto(s)`;
+  albumDetailCover.hidden = !album.cover_thumbnail;
+  albumDetailCover.src = album.cover_thumbnail || '';
+  albumDetailCover.alt = album.cover_thumbnail ? `Capa do álbum ${album.title}` : '';
+  albumDetailRemove.disabled = state.selected.size === 0;
+}
+
+function openAlbumDetail(albumId) {
+  state.albumDetailId = Number(albumId);
+  albumFilter.value = String(state.albumDetailId);
+  document.body.classList.add('album-detail-mode');
+  albumDetailView.hidden = false;
+  updateAlbumDetail();
+  loadPhotos(true).catch(reportError);
+}
+
+function closeAlbumDetail() {
+  state.albumDetailId = null;
+  state.pendingAlbum = null;
+  document.body.classList.remove('album-detail-mode');
+  albumDetailView.hidden = true;
+  albumFilter.value = '';
+  loadPhotos(true).catch(reportError);
+}
+
+function selectPhotosForAlbum() {
+  const albumId = state.albumDetailId;
+  closeAlbumDetail();
+  state.pendingAlbum = albumId;
+  updateSelection();
+  selectionStatus.textContent = 'Selecione as fotos para adicionar ao álbum.';
+}
+
 async function loadAlbums() {
   const response = await fetch('/api/albums');
   const albums = await response.json();
   if (!response.ok) throw new Error(albums.error || 'Não foi possível carregar os álbuns.');
+  const selectedAlbum = albumFilter.value;
   state.albums = albums;
   albumFilter.replaceChildren(new Option('Todos os álbuns', ''));
-  albumTarget.replaceChildren(new Option('Selecione um álbum', ''));
+  albumPickerList.replaceChildren();
   albumList.replaceChildren();
   albums.forEach((album) => {
     const label = `${album.title} (${album.count})`;
     albumFilter.append(new Option(label, String(album.id)));
-    albumTarget.append(new Option(label, String(album.id)));
+    const pickerItem = document.createElement('li');
+    const pickerButton = document.createElement('button');
+    pickerButton.type = 'button';
+    pickerButton.className = 'album-picker-option';
+    pickerButton.dataset.albumId = album.id;
+    pickerButton.innerHTML = `${album.cover_thumbnail ? `<img src="${album.cover_thumbnail}" alt="">` : '<span class="album-cover-placeholder" aria-hidden="true">▧</span>'}<span><strong>${escapeHtml(album.title)}</strong><small>${album.count} foto(s)</small></span>`;
+    pickerButton.addEventListener('click', () => {
+      state.pendingAlbum = album.id;
+      updateAlbumPickerSelection();
+    });
+    pickerItem.append(pickerButton);
+    albumPickerList.append(pickerItem);
     const item = document.createElement('li');
     item.className = 'album-list-item';
     const button = document.createElement('button');
@@ -227,10 +305,7 @@ async function loadAlbums() {
     button.className = 'album-card';
     button.dataset.albumId = album.id;
     button.innerHTML = `${album.cover_thumbnail ? `<img src="${album.cover_thumbnail}" alt="">` : '<span class="album-cover-placeholder" aria-hidden="true">▧</span>'}<span><strong>${escapeHtml(album.title)}</strong><small>${album.count} foto(s)</small></span>`;
-    button.addEventListener('click', () => {
-      albumFilter.value = String(album.id);
-      loadPhotos(true).catch(reportError);
-    });
+    button.addEventListener('click', () => openAlbumDetail(album.id));
     const actions = document.createElement('div');
     actions.className = 'album-actions';
     const rename = folderAction('Renomear', () => openRenameAlbum(album));
@@ -239,9 +314,21 @@ async function loadAlbums() {
     item.append(button, actions);
     albumList.append(item);
   });
-  addAlbumButton.disabled = state.selected.size === 0 || !albumTarget.value;
+  if (selectedAlbum && albums.some((album) => String(album.id) === selectedAlbum)) albumFilter.value = selectedAlbum;
+  if (state.albumDetailId) updateAlbumDetail();
+  updateAlbumPickerSelection();
   removeAlbumButton.disabled = state.selected.size === 0 || !albumFilter.value;
   deleteButton.disabled = state.selected.size === 0;
+}
+
+function updateAlbumPickerSelection() {
+  document.querySelectorAll('.album-picker-option').forEach((button) => {
+    button.classList.toggle('selected', Number(button.dataset.albumId) === state.pendingAlbum);
+  });
+  const selectedPhotos = [...state.selected].map((id) => state.loadedPhotos.find((photo) => photo.id === id)).filter(Boolean);
+  const alreadyInAlbum = selectedPhotos.length === state.selected.size && selectedPhotos.length > 0 && selectedPhotos.every((photo) => photo.albums?.some((album) => album.id === state.pendingAlbum));
+  albumPickerConfirm.disabled = !state.pendingAlbum || state.selected.size === 0 || alreadyInAlbum;
+  albumPickerConfirm.textContent = alreadyInAlbum ? 'Já está no álbum' : 'Adicionar fotos';
 }
 
 async function loadFolders() {
@@ -384,9 +471,34 @@ async function submitFolderAction() {
   selectionStatus.textContent = 'Pasta atualizada.';
 }
 
+function updateFolderBreadcrumb() {
+  folderBreadcrumb.replaceChildren();
+  if (!state.folderFilter) {
+    folderBreadcrumb.hidden = true;
+    return;
+  }
+  const list = document.createElement('ol');
+  const parts = state.folderFilter.split('/');
+  const crumbs = [{ label: 'Pictures', target: '' }];
+  parts.forEach((part, index) => crumbs.push({ label: part, target: parts.slice(0, index + 1).join('/') }));
+  crumbs.forEach((crumb, index) => {
+    const item = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = crumb.label;
+    button.setAttribute('aria-current', index === crumbs.length - 1 ? 'location' : 'false');
+    button.addEventListener('click', () => setFolderFilter(crumb.target, crumb.label));
+    item.append(button);
+    list.append(item);
+  });
+  folderBreadcrumb.append(list);
+  folderBreadcrumb.hidden = false;
+}
+
 function setFolderFilter(folder, label) {
   state.folderFilter = folder;
   folderStatus.textContent = folder ? label : 'Todas as pastas';
+  updateFolderBreadcrumb();
   loadPhotos(true).catch(reportError);
 }
 
@@ -522,21 +634,14 @@ async function createAlbum() {
   albumDialog.close();
   state.selected.clear();
   await loadAlbums();
-  albumFilter.value = String(data.album.id);
-  await loadPhotos(true);
+  openAlbumDetail(data.album.id);
   selectionStatus.textContent = `Álbum “${data.album.title}” criado.`;
 }
 
-function askAddToAlbum() {
-  const albumId = Number(albumTarget.value);
-  if (!albumId || state.selected.size === 0) return;
-  const album = state.albums.find((item) => item.id === albumId);
-  state.pendingAction = 'album-add';
-  state.pendingAlbum = albumId;
-  $('#confirm-title').textContent = 'Adicionar ao álbum';
-  $('#confirm-message').textContent = `Adicionar ${state.selected.size} foto(s) ao álbum “${album?.title || 'selecionado'}”?`;
-  $('#confirm-move').textContent = 'Adicionar fotos';
-  confirmDialog.showModal();
+function openAlbumPicker() {
+  if (state.selected.size === 0) return;
+  updateAlbumPickerSelection();
+  albumPickerDialog.showModal();
 }
 
 async function addSelectedToAlbum() {
@@ -551,6 +656,12 @@ async function addSelectedToAlbum() {
   state.pendingAlbum = null;
   await Promise.all([loadAlbums(), loadPhotos(true)]);
   selectionStatus.textContent = `${data.added.length} foto(s) adicionada(s) ao álbum.`;
+}
+
+async function confirmAlbumAddition() {
+  if (!state.pendingAlbum) return;
+  albumPickerDialog.close();
+  await addSelectedToAlbum();
 }
 
 function openRenameAlbum(album) {
@@ -595,6 +706,9 @@ async function deleteAlbum() {
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'Não foi possível excluir o álbum.');
   state.pendingAlbum = null;
+  state.albumDetailId = null;
+  document.body.classList.remove('album-detail-mode');
+  albumDetailView.hidden = true;
   albumFilter.value = '';
   await Promise.all([loadAlbums(), loadPhotos(true)]);
   selectionStatus.textContent = 'Álbum excluído. As fotos foram preservadas.';
@@ -684,7 +798,7 @@ async function deleteSelected() {
   state.pendingTarget = null;
   const nextId = state.previewDeleteNextId;
   state.previewDeleteNextId = null;
-  await Promise.all([loadFolders(), loadStats(), loadPhotos(true)]);
+  await Promise.all([loadFolders(), loadStats(), loadPhotos()]);
   const nextPhoto = nextId && state.loadedPhotos.find((photo) => photo.id === nextId);
   if (nextPhoto) {
     openPreview(nextPhoto);
@@ -733,14 +847,37 @@ function reportError(error) { selectionStatus.textContent = error.message; }
 
 searchInput.addEventListener('input', () => loadPhotos(true).catch(reportError));
 statusFilter.addEventListener('change', () => loadPhotos(true).catch(reportError));
+albumStatusFilter.addEventListener('change', () => loadPhotos(true).catch(reportError));
 albumFilter.addEventListener('change', () => loadPhotos(true).catch(reportError));
 previousPageButton.addEventListener('click', () => changePage(-1));
 nextPageButton.addEventListener('click', () => changePage(1));
+pageSize.addEventListener('change', () => {
+  state.limit = Number(pageSize.value);
+  loadPhotos(true).catch(reportError);
+});
 selectPageButton.addEventListener('click', togglePageSelection);
-albumTarget.addEventListener('change', updateSelection);
-addAlbumButton.addEventListener('click', askAddToAlbum);
+addToAlbumButton.addEventListener('click', openAlbumPicker);
 removeAlbumButton.addEventListener('click', askRemoveFromAlbum);
 createAlbumButton.addEventListener('click', openCreateAlbum);
+albumPickerConfirm.addEventListener('click', (event) => {
+  event.preventDefault();
+  confirmAlbumAddition().catch(reportError);
+});
+newAlbumFromPicker.addEventListener('click', () => {
+  albumPickerDialog.close();
+  openCreateAlbum();
+});
+albumDetailBack.addEventListener('click', closeAlbumDetail);
+albumDetailAdd.addEventListener('click', selectPhotosForAlbum);
+albumDetailRemove.addEventListener('click', askRemoveFromAlbum);
+albumDetailRename.addEventListener('click', () => {
+  const album = state.albums.find((item) => item.id === state.albumDetailId);
+  if (album) openRenameAlbum(album);
+});
+albumDetailDelete.addEventListener('click', () => {
+  const album = state.albums.find((item) => item.id === state.albumDetailId);
+  if (album) askDeleteAlbum(album);
+});
 $('#confirm-move').addEventListener('click', (event) => {
   event.preventDefault();
   confirmDialog.close();

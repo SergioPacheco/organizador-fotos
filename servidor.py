@@ -84,7 +84,7 @@ def thumbnail_path(photo_id: int, source: Path) -> Path:
     return target
 
 
-def row_data(row):
+def row_data(row, albums=None):
     return {
         "id": row["id"],
         "path": row["path"],
@@ -95,8 +95,25 @@ def row_data(row):
         "height": row["height"],
         "size": row["size"],
         "version": int(row["mtime"] * 1000),
+        "albums": albums or [],
         "thumbnail": f"/media/{row['id']}?thumb=1&v={int(row['mtime'] * 1000)}",
     }
+
+
+
+
+def albums_by_photo(db, photo_ids):
+    if not photo_ids:
+        return {}
+    placeholders = ",".join("?" for _ in photo_ids)
+    rows = db.execute(
+        f"SELECT ap.photo_id, a.id, a.title FROM album_photos ap JOIN albums a ON a.id = ap.album_id WHERE ap.photo_id IN ({placeholders}) ORDER BY a.title COLLATE NOCASE",
+        tuple(photo_ids),
+    ).fetchall()
+    result = {}
+    for row in rows:
+        result.setdefault(row["photo_id"], []).append({"id": row["id"], "title": row["title"]})
+    return result
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -244,6 +261,7 @@ class Handler(BaseHTTPRequestHandler):
         offset = max(int(params.get("offset", [0])[0]), 0)
         query = params.get("q", [""])[0].strip()
         status = params.get("status", ["all"])[0]
+        album_status = params.get("album_status", ["all"])[0]
         album = params.get("album", [""])[0]
         folder = params.get("folder", [""])[0]
         clauses, values = ["path NOT LIKE '99-Lixeira/%'"], []
@@ -255,6 +273,10 @@ class Handler(BaseHTTPRequestHandler):
             clauses.append("capture_date IS NOT NULL")
         elif status == "undated":
             clauses.append("capture_date IS NULL")
+        if album_status == "with-album":
+            clauses.append("EXISTS (SELECT 1 FROM album_photos WHERE album_photos.photo_id = photos.id)")
+        elif album_status == "without-album":
+            clauses.append("NOT EXISTS (SELECT 1 FROM album_photos WHERE album_photos.photo_id = photos.id)")
         if album:
             try:
                 album_id = int(album)
@@ -278,7 +300,8 @@ class Handler(BaseHTTPRequestHandler):
         with connection() as db:
             rows = db.execute(f"SELECT * FROM photos {where} ORDER BY COALESCE(capture_date, '9999') DESC, path LIMIT ? OFFSET ?", (*values, limit, offset)).fetchall()
             total = db.execute(f"SELECT COUNT(*) FROM photos {where}", values).fetchone()[0]
-        self.send_json({"items": [row_data(row) for row in rows], "total": total, "offset": offset, "limit": limit})
+            memberships = albums_by_photo(db, [row["id"] for row in rows])
+        self.send_json({"items": [row_data(row, memberships.get(row["id"], [])) for row in rows], "total": total, "offset": offset, "limit": limit})
 
     def album_id(self, value):
         try:
@@ -357,7 +380,8 @@ class Handler(BaseHTTPRequestHandler):
                 "WHERE ap.album_id = ? AND p.path NOT LIKE '99-Lixeira/%' ORDER BY ap.position, p.id",
                 (album_id,),
             ).fetchall()
-            self.send_json({"album": self.album_data(db, album), "items": [row_data(photo) for photo in photos]})
+            memberships = albums_by_photo(db, [photo["id"] for photo in photos])
+            self.send_json({"album": self.album_data(db, album), "items": [row_data(photo, memberships.get(photo["id"], [])) for photo in photos]})
 
     def api_album_create(self, payload):
         title = safe_album_title(payload.get("title", ""))
