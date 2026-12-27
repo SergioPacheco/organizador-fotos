@@ -1,0 +1,558 @@
+const state = {
+  page: 1,
+  limit: 60,
+  total: 0,
+  totalPages: 1,
+  selected: new Set(),
+  current: null,
+  pendingAction: null,
+  pendingTarget: null,
+  pendingFolder: null,
+  folderFilter: '',
+  folderAction: null,
+  folderSource: null,
+  folderTargets: [],
+  loadedPhotos: [],
+  previewDeleteNextId: null,
+  photoRequestId: 0,
+};
+
+const $ = (selector) => document.querySelector(selector);
+const grid = $('#photo-grid');
+const searchInput = $('#search-input');
+const statusFilter = $('#status-filter');
+const albumFilter = $('#album-filter');
+const albumInput = $('#album-input');
+const moveButton = $('#move-button');
+const deleteButton = $('#delete-button');
+const folderList = $('#folder-list');
+const selectionStatus = $('#selection-status');
+const selectPageButton = $('#select-page');
+const folderStatus = $('#folder-status');
+const previousPageButton = $('#previous-page');
+const nextPageButton = $('#next-page');
+const pageStatus = $('#page-status');
+const photoLoading = $('#photo-loading');
+const photoEmpty = $('#photo-empty');
+const previewDialog = $('#preview-dialog');
+const confirmDialog = $('#confirm-dialog');
+const folderDialog = $('#folder-dialog');
+const rotateLeftButton = $('#rotate-left');
+const rotateRightButton = $('#rotate-right');
+const previousPhotoButton = $('#previous-photo');
+const nextPhotoButton = $('#next-photo');
+const previewDeleteButton = $('#preview-delete');
+
+function formatBytes(bytes) {
+  if (!bytes) return '—';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let value = bytes;
+  let index = 0;
+  while (value >= 1024 && index < units.length - 1) { value /= 1024; index += 1; }
+  return `${value.toFixed(index ? 1 : 0)} ${units[index]}`;
+}
+
+function updateSelection() {
+  const count = state.selected.size;
+  selectionStatus.textContent = count ? `${count} foto(s) selecionada(s).` : 'Nenhuma foto selecionada.';
+  moveButton.disabled = count === 0;
+  deleteButton.disabled = count === 0;
+  const visibleIds = [...document.querySelectorAll('.photo-card')].map((card) => Number(card.dataset.id));
+  const allVisibleSelected = visibleIds.length > 0 && visibleIds.every((id) => state.selected.has(id));
+  selectPageButton.textContent = allVisibleSelected ? 'Desmarcar página' : 'Selecionar página';
+  document.querySelectorAll('.photo-card').forEach((card) => {
+    const selected = state.selected.has(Number(card.dataset.id));
+    card.classList.toggle('selected', selected);
+    card.querySelector('input').checked = selected;
+  });
+}
+
+function togglePageSelection() {
+  const visibleIds = [...document.querySelectorAll('.photo-card')].map((card) => Number(card.dataset.id));
+  const allVisibleSelected = visibleIds.length > 0 && visibleIds.every((id) => state.selected.has(id));
+  visibleIds.forEach((id) => {
+    if (allVisibleSelected) state.selected.delete(id); else state.selected.add(id);
+  });
+  updateSelection();
+}
+
+
+function cardFor(photo) {
+  const item = document.createElement('li');
+  const card = document.createElement('article');
+  const previewButton = document.createElement('button');
+  card.className = 'photo-card';
+  card.dataset.id = photo.id;
+  card.draggable = true;
+  previewButton.type = 'button';
+  previewButton.className = 'photo-preview';
+  previewButton.innerHTML = `
+    <figure>
+      <img src="${photo.thumbnail}" alt="${escapeHtml(photo.filename)}" width="420" height="320" loading="lazy">
+      <figcaption>
+        <strong>${escapeHtml(photo.filename)}</strong>
+        <small>${escapeHtml(photo.capture_date || 'Sem data')} · ${photo.gps ? 'GPS' : 'sem GPS'}</small>
+      </figcaption>
+    </figure>`;
+  const checkbox = document.createElement('input');
+  checkbox.className = 'card-check';
+  checkbox.type = 'checkbox';
+  checkbox.setAttribute('aria-label', `Selecionar ${photo.filename}`);
+  checkbox.addEventListener('change', () => toggleSelection(photo.id));
+  previewButton.addEventListener('click', () => openPreview(photo));
+  card.addEventListener('dragstart', (event) => {
+    if (!state.selected.has(photo.id)) {
+      state.selected.clear();
+      state.selected.add(photo.id);
+      updateSelection();
+    }
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', String(photo.id));
+  });
+  card.append(checkbox, previewButton);
+  item.append(card);
+  return item;
+}
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>'"]/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[character]));
+}
+
+function toggleSelection(id) {
+  if (state.selected.has(id)) state.selected.delete(id); else state.selected.add(id);
+  updateSelection();
+}
+
+function setPhotosLoading(loading) {
+  photoLoading.hidden = !loading;
+  previousPageButton.disabled = loading || state.page <= 1;
+  nextPageButton.disabled = loading || state.page >= state.totalPages || state.total === 0;
+  selectPageButton.disabled = loading;
+  grid.setAttribute('aria-busy', String(loading));
+}
+
+async function loadPhotos(reset = false) {
+  const requestId = ++state.photoRequestId;
+  if (reset) state.page = 1;
+  state.selected.clear();
+  updateSelection();
+  setPhotosLoading(true);
+  const params = new URLSearchParams({
+    offset: String((state.page - 1) * state.limit),
+    limit: String(state.limit),
+    q: searchInput.value,
+    status: statusFilter.value,
+    album: albumFilter.value,
+    folder: state.folderFilter,
+  });
+  try {
+    const response = await fetch(`/api/photos?${params}`);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Não foi possível carregar as fotos.');
+    if (requestId !== state.photoRequestId) return;
+    state.total = data.total;
+    state.totalPages = Math.max(1, Math.ceil(state.total / state.limit));
+    if (state.total > 0 && state.page > state.totalPages) {
+      state.page = state.totalPages;
+      return loadPhotos();
+    }
+    state.loadedPhotos = [];
+    grid.replaceChildren();
+    data.items.forEach((photo) => {
+      state.loadedPhotos.push(photo);
+      grid.append(cardFor(photo));
+    });
+    photoEmpty.hidden = data.items.length > 0;
+    updatePagination();
+    updateSelection();
+  } finally {
+    if (requestId === state.photoRequestId) setPhotosLoading(false);
+  }
+}
+
+function updatePagination() {
+  previousPageButton.disabled = state.page <= 1;
+  nextPageButton.disabled = state.page >= state.totalPages || state.total === 0;
+  pageStatus.textContent = state.total
+    ? `Página ${state.page} de ${state.totalPages} · ${state.total.toLocaleString('pt-BR')} fotos`
+    : 'Nenhuma foto encontrada';
+}
+
+function changePage(direction) {
+  const page = state.page + direction;
+  if (page < 1 || page > state.totalPages) return;
+  state.page = page;
+  loadPhotos().catch(reportError);
+}
+
+async function loadAlbums() {
+  const response = await fetch('/api/albums');
+  const albums = await response.json();
+  albumFilter.replaceChildren(new Option('Todos os álbuns', ''));
+  const datalist = $('#album-options');
+  datalist.replaceChildren();
+  if (!albums.length) {
+    const empty = new Option('Nenhum álbum manual criado', '');
+    empty.disabled = true;
+    albumFilter.append(empty);
+    return;
+  }
+  albums.forEach((album) => {
+    albumFilter.append(new Option(`${album.name} (${album.count})`, album.name));
+    datalist.append(new Option(album.name));
+  });
+}
+
+async function loadFolders() {
+  const response = await fetch('/api/folders');
+  const tree = await response.json();
+  folderList.replaceChildren();
+  state.folderTargets = [];
+  collectFolderTargets(tree.children);
+  renderFolderTree(tree.children, folderList, true);
+}
+
+function collectFolderTargets(nodes) {
+  nodes.forEach((folder) => {
+    state.folderTargets.push(folder);
+    collectFolderTargets(folder.children);
+  });
+}
+
+function renderFolderTree(nodes, parent, topLevel = false) {
+  nodes.forEach((folder) => {
+    const item = document.createElement('li');
+    const details = document.createElement('details');
+    details.open = topLevel;
+    const summary = document.createElement('summary');
+    summary.textContent = `${folder.name} (${folder.count.toLocaleString('pt-BR')})`;
+    details.append(summary);
+    const target = document.createElement('button');
+    target.type = 'button';
+    target.className = 'folder-drop';
+    target.dataset.target = folder.target;
+    target.textContent = 'Arrastar para esta pasta';
+    attachDropTarget(target, folder.target, folder.name);
+    details.append(target);
+    const protectedFolder = folder.target === '_Duplicados' || folder.target.startsWith('_Duplicados/') || folder.target.startsWith('organizador-fotos/');
+    if (!protectedFolder) {
+      const actions = document.createElement('div');
+      actions.className = 'folder-actions';
+      actions.append(folderAction('Filtrar', () => setFolderFilter(folder.target, folder.name)));
+      actions.append(folderAction('Nova subpasta', () => openCreateFolder(folder.target)));
+      actions.append(folderAction('Renomear', () => openRenameFolder(folder)));
+      actions.append(folderAction('Mover', () => openMoveFolder(folder)));
+      actions.append(folderAction('Excluir', () => askDeleteFolder(folder)));
+      details.append(actions);
+    }
+    if (folder.children.length) {
+      const children = document.createElement('ul');
+      children.className = 'folder-tree-children';
+      renderFolderTree(folder.children, children);
+      details.append(children);
+    }
+    item.append(details);
+    parent.append(item);
+  });
+}
+
+function folderAction(label, action) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'folder-action';
+  button.textContent = label;
+  button.addEventListener('click', (event) => {
+    event.stopPropagation();
+    action();
+  });
+  return button;
+}
+
+function openCreateFolder(parent) {
+  state.folderAction = 'create';
+  state.folderSource = null;
+  $('#folder-dialog-title').textContent = 'Criar pasta';
+  $('#folder-name-input').value = '';
+  $('#folder-name-input').disabled = false;
+  $('#folder-parent-label').hidden = false;
+  populateFolderParents(parent);
+  folderDialog.showModal();
+}
+
+function openRenameFolder(folder) {
+  state.folderAction = 'rename';
+  state.folderSource = folder.target;
+  $('#folder-dialog-title').textContent = `Renomear ${folder.name}`;
+  $('#folder-name-input').value = folder.name;
+  $('#folder-name-input').disabled = false;
+  $('#folder-parent-label').hidden = true;
+  $('#folder-parent-select').hidden = true;
+  folderDialog.showModal();
+}
+
+function openMoveFolder(folder) {
+  state.folderAction = 'move';
+  state.folderSource = folder.target;
+  $('#folder-dialog-title').textContent = `Mover ${folder.name}`;
+  $('#folder-name-input').value = folder.name;
+  $('#folder-name-input').disabled = true;
+  $('#folder-parent-label').hidden = false;
+  $('#folder-parent-select').hidden = false;
+  populateFolderParents(folder.target);
+  folderDialog.showModal();
+}
+
+function populateFolderParents(source = '') {
+  const select = $('#folder-parent-select');
+  select.replaceChildren();
+  state.folderTargets
+    .filter((folder) => folder.target !== source && !folder.target.startsWith(`${source}/`) && !folder.target.startsWith('_Duplicados'))
+    .forEach((folder) => select.append(new Option(folder.target, folder.target)));
+  if (!select.options.length) select.append(new Option('02-Albuns-tematicos', '02-Albuns-tematicos'));
+}
+
+function askDeleteFolder(folder) {
+  state.pendingAction = 'folder-delete';
+  state.pendingFolder = folder.target;
+  $('#confirm-title').textContent = 'Confirmar exclusão da pasta';
+  $('#confirm-message').textContent = `Mover a pasta “${folder.name}” e todo o seu conteúdo para a lixeira?`;
+  $('#confirm-move').textContent = 'Excluir pasta';
+  confirmDialog.showModal();
+}
+
+async function submitFolderAction() {
+  const name = $('#folder-name-input').value.trim();
+  const parent = $('#folder-parent-select').value;
+  const payloads = {
+    create: ['/api/folder/create', { parent, name }],
+    rename: ['/api/folder/rename', { source: state.folderSource, name }],
+    move: ['/api/folder/move', { source: state.folderSource, parent }],
+  };
+  const [url, payload] = payloads[state.folderAction];
+  const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Não foi possível alterar a pasta.');
+  folderDialog.close();
+  await Promise.all([loadAlbums(), loadFolders(), loadPhotos(true)]);
+  selectionStatus.textContent = 'Pasta atualizada.';
+}
+
+function setFolderFilter(folder, label) {
+  state.folderFilter = folder;
+  folderStatus.textContent = folder ? label : 'Todas as pastas';
+  loadPhotos(true).catch(reportError);
+}
+
+function attachDropTarget(target, folder, label) {
+  target.addEventListener('click', () => setFolderFilter(folder, label));
+  target.addEventListener('dragover', (event) => {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    target.classList.add('drag-over');
+  });
+  target.addEventListener('dragleave', () => target.classList.remove('drag-over'));
+  target.addEventListener('drop', (event) => {
+    event.preventDefault();
+    target.classList.remove('drag-over');
+    const draggedId = Number(event.dataTransfer.getData('text/plain'));
+    if (draggedId && !state.selected.has(draggedId)) {
+      state.selected.clear();
+      state.selected.add(draggedId);
+      updateSelection();
+    }
+    askMoveTo(folder, label);
+  });
+}
+
+async function loadStats() {
+  const response = await fetch('/api/stats');
+  const stats = await response.json();
+  $('#stat-total').textContent = stats.total.toLocaleString('pt-BR');
+  $('#stat-dated').textContent = stats.dated.toLocaleString('pt-BR');
+  $('#stat-gps').textContent = stats.gps.toLocaleString('pt-BR');
+}
+
+function openPreview(photo) {
+  state.current = photo;
+  $('#preview-title').textContent = photo.filename;
+  const image = $('#preview-image');
+  image.src = `/media/${photo.id}?v=${photo.version}`;
+  image.alt = photo.filename;
+  $('#preview-details').textContent = `${photo.path} · ${photo.capture_date || 'Sem data'} · ${photo.gps ? 'GPS disponível' : 'sem GPS'} · ${formatBytes(photo.size)}`;
+  updatePreviewNavigation();
+  previewDialog.showModal();
+}
+
+function updatePreviewNavigation() {
+  const index = state.loadedPhotos.findIndex((photo) => photo.id === state.current?.id);
+  previousPhotoButton.disabled = index <= 0;
+  nextPhotoButton.disabled = index < 0 || index >= state.loadedPhotos.length - 1;
+}
+
+function navigatePreview(direction) {
+  const index = state.loadedPhotos.findIndex((photo) => photo.id === state.current?.id);
+  const next = state.loadedPhotos[index + direction];
+  if (next) openPreview(next);
+}
+
+function askDeleteCurrent() {
+  if (!state.current) return;
+  const index = state.loadedPhotos.findIndex((photo) => photo.id === state.current.id);
+  state.previewDeleteNextId = state.loadedPhotos[index + 1]?.id || null;
+  state.selected.clear();
+  state.selected.add(state.current.id);
+  updateSelection();
+  previewDialog.close();
+  deleteSelected().catch(reportError);
+}
+
+
+async function rotateCurrent(degrees) {
+  if (!state.current) return;
+  rotateLeftButton.disabled = true;
+  rotateRightButton.disabled = true;
+  try {
+    const response = await fetch('/api/rotate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: state.current.id, degrees }),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Não foi possível rotacionar a foto.');
+    const version = data.version || Date.now();
+    state.current.version = version;
+    $('#preview-image').src = `/media/${state.current.id}?v=${version}`;
+    const cardImage = document.querySelector(`.photo-card[data-id="${state.current.id}"] img`);
+    if (cardImage) cardImage.src = `/media/${state.current.id}?thumb=1&v=${version}`;
+    selectionStatus.textContent = `Rotação de ${Math.abs(degrees)}° salva.`;
+  } catch (error) {
+    reportError(error);
+  } finally {
+    rotateLeftButton.disabled = false;
+    rotateRightButton.disabled = false;
+  }
+}
+
+function askMove() {
+  const album = albumInput.value.trim();
+  if (!album || state.selected.size === 0) return;
+  askMoveTo(`02-Albuns-tematicos/${album}`, album);
+}
+
+function askMoveTo(target, label) {
+  if (state.selected.size === 0) return;
+  state.pendingAction = 'move';
+  state.pendingTarget = target;
+  $('#confirm-title').textContent = 'Confirmar reclassificação';
+  $('#confirm-message').textContent = `Mover ${state.selected.size} foto(s) para “${label}”?`;
+  $('#confirm-move').textContent = 'Mover fotos';
+  confirmDialog.showModal();
+}
+
+function askDelete() {
+  if (state.selected.size === 0) return;
+  state.pendingAction = 'delete';
+  $('#confirm-title').textContent = 'Confirmar exclusão';
+  $('#confirm-message').textContent = `Enviar ${state.selected.size} foto(s) para a lixeira? A ação poderá ser desfeita.`;
+  $('#confirm-move').textContent = 'Excluir';
+  confirmDialog.showModal();
+}
+
+async function moveSelected() {
+  const album = albumInput.value.trim();
+  const target = state.pendingTarget || (album ? `02-Albuns-tematicos/${album}` : '');
+  if (!target) return;
+  const response = await fetch('/api/move', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids: [...state.selected], target }),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Não foi possível mover as fotos.');
+  state.selected.clear();
+  state.pendingTarget = null;
+  albumInput.value = '';
+  await Promise.all([loadAlbums(), loadFolders(), loadStats(), loadPhotos(true)]);
+  selectionStatus.textContent = `${data.moved.length} foto(s) reclassificada(s).`;
+}
+
+async function deleteSelected() {
+  const response = await fetch('/api/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids: [...state.selected] }),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Não foi possível excluir as fotos.');
+  state.selected.clear();
+  state.pendingTarget = null;
+  const nextId = state.previewDeleteNextId;
+  state.previewDeleteNextId = null;
+  await Promise.all([loadFolders(), loadStats(), loadPhotos(true)]);
+  const nextPhoto = nextId && state.loadedPhotos.find((photo) => photo.id === nextId);
+  if (nextPhoto) {
+    openPreview(nextPhoto);
+  } else {
+    selectionStatus.textContent = `${data.deleted.length} foto(s) enviadas para a lixeira.`;
+  }
+}
+
+async function deleteFolderSelected() {
+  const response = await fetch('/api/folder/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ source: state.pendingFolder }),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Não foi possível excluir a pasta.');
+  state.pendingFolder = null;
+  await Promise.all([loadAlbums(), loadFolders(), loadStats(), loadPhotos(true)]);
+  selectionStatus.textContent = 'Pasta enviada para a lixeira.';
+}
+
+async function scan() {
+  const response = await fetch('/api/scan', { method: 'POST' });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Falha ao atualizar o índice.');
+  await Promise.all([loadAlbums(), loadFolders(), loadStats(), loadPhotos(true)]);
+}
+
+async function undo() {
+  const response = await fetch('/api/undo', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Não foi possível desfazer.');
+  await Promise.all([loadAlbums(), loadFolders(), loadStats(), loadPhotos(true)]);
+  selectionStatus.textContent = `${data.undone} foto(s) restaurada(s).`;
+}
+
+function reportError(error) { selectionStatus.textContent = error.message; }
+
+searchInput.addEventListener('input', () => loadPhotos(true).catch(reportError));
+statusFilter.addEventListener('change', () => loadPhotos(true).catch(reportError));
+albumFilter.addEventListener('change', () => loadPhotos(true).catch(reportError));
+previousPageButton.addEventListener('click', () => changePage(-1));
+nextPageButton.addEventListener('click', () => changePage(1));
+selectPageButton.addEventListener('click', togglePageSelection);
+moveButton.addEventListener('click', askMove);
+$('#confirm-move').addEventListener('click', (event) => {
+  event.preventDefault();
+  confirmDialog.close();
+  const action = state.pendingAction;
+  state.pendingAction = null;
+  (action === 'delete' ? deleteSelected() : action === 'folder-delete' ? deleteFolderSelected() : moveSelected()).catch(reportError);
+});
+$('#folder-submit').addEventListener('click', (event) => {
+  event.preventDefault();
+  submitFolderAction().catch(reportError);
+});
+rotateLeftButton.addEventListener('click', () => rotateCurrent(90));
+rotateRightButton.addEventListener('click', () => rotateCurrent(-90));
+previousPhotoButton.addEventListener('click', () => navigatePreview(-1));
+nextPhotoButton.addEventListener('click', () => navigatePreview(1));
+previewDeleteButton.addEventListener('click', askDeleteCurrent);
+$('#delete-button').addEventListener('click', askDelete);
+$('#undo-button').addEventListener('click', () => undo().catch(reportError));
+$('#scan-button').addEventListener('click', () => scan().catch(reportError));
+
+$('#clear-folder').addEventListener('click', () => setFolderFilter('', 'Todas as pastas'));
+Promise.all([loadAlbums(), loadFolders(), loadStats(), loadPhotos(true)]).catch(reportError);

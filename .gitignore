@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+*.sqlite3
+thumbnails/
+backups-rotacao/
+.env
+*.log
+organizacao.csv

@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Organizador de fotos</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="app-header">
+    <div>
+      <p class="eyebrow">Pictures</p>
+      <h1>Organizador de fotos</h1>
+    </div>
+    <button id="scan-button" type="button">Atualizar índice</button>
+  </header>
+
+  <main class="app-layout">
+    <aside class="filters" aria-label="Filtros">
+      <search>
+        <label for="search-input">Pesquisar</label>
+        <input id="search-input" type="search" placeholder="nome, pasta ou caminho">
+      </search>
+      <label for="status-filter">Metadados</label>
+      <select id="status-filter">
+        <option value="all">Todas</option>
+        <option value="dated">Com data</option>
+        <option value="undated">Sem data</option>
+      </select>
+      <label for="album-filter">Álbum temático manual</label>
+      <select id="album-filter">
+        <option value="">Todos os álbuns</option>
+      </select>
+      <p class="filter-help">Mostra somente fotos movidas para `02-Albuns-tematicos`.</p>
+      <section class="folder-filter" aria-labelledby="folder-filter-title">
+        <h2 id="folder-filter-title">Pasta selecionada</h2>
+        <p id="folder-status">Todas as pastas</p>
+        <button id="clear-folder" type="button">Limpar filtro de pasta</button>
+      </section>
+      <section class="stats" aria-labelledby="stats-title">
+        <h2 id="stats-title">Biblioteca</h2>
+        <dl>
+          <div><dt>Total</dt><dd id="stat-total">—</dd></div>
+          <div><dt>Com data</dt><dd id="stat-dated">—</dd></div>
+          <div><dt>Com GPS</dt><dd id="stat-gps">—</dd></div>
+        </dl>
+      </section>
+    </aside>
+
+    <section class="content" aria-labelledby="results-title">
+      <div class="toolbar">
+        <div>
+          <h2 id="results-title">Fotos</h2>
+          <p id="selection-status" role="status">Nenhuma foto selecionada.</p>
+          <button id="select-page" type="button">Selecionar página</button>
+        </div>
+        <div class="move-controls">
+          <label for="album-input">Mover para álbum</label>
+          <input id="album-input" list="album-options" placeholder="ex.: Família">
+          <datalist id="album-options"></datalist>
+          <button id="move-button" type="button" disabled>Reclassificar</button>
+          <button id="delete-button" type="button" class="danger" disabled>Excluir</button>
+          <button id="undo-button" type="button">Desfazer última</button>
+        </div>
+      </div>
+      <ul id="photo-grid" class="photo-grid" aria-live="polite"></ul>
+      <div id="photo-loading" class="loading-state" hidden>
+        <progress class="loading-spinner" aria-label="Carregando fotos"></progress>
+        <span>Carregando fotos…</span>
+      </div>
+      <p id="photo-empty" class="empty-state" hidden>Nenhuma foto encontrada.</p>
+      <nav class="pagination" aria-label="Paginação das fotos">
+        <button id="previous-page" type="button">← Anterior</button>
+        <span id="page-status" role="status">Página 1</span>
+        <button id="next-page" type="button">Próxima →</button>
+      </nav>
+    </section>
+
+    <aside class="folders-panel" aria-label="Pastas de destino">
+      <h2>Pastas e filtros</h2>
+      <p>Clique em `Filtrar` para mostrar as fotos da pasta. Arraste fotos para mover.</p>
+      <ul id="folder-list" class="folder-list"></ul>
+    </aside>
+  </main>
+
+  <dialog id="preview-dialog" aria-labelledby="preview-title">
+    <form method="dialog" class="dialog-card">
+      <button class="close-button" value="cancel" aria-label="Fechar visualização">×</button>
+      <h2 id="preview-title">Visualização</h2>
+      <img id="preview-image" alt="">
+      <p id="preview-details"></p>
+      <div class="preview-navigation" aria-label="Navegação entre fotos">
+        <button id="previous-photo" type="button">← Anterior</button>
+        <button id="preview-delete" type="button" class="danger">Excluir foto</button>
+        <button id="next-photo" type="button">Próxima →</button>
+      </div>
+      <div class="rotation-controls" aria-label="Rotação da foto">
+        <button id="rotate-left" type="button">↺ Girar para a esquerda</button>
+        <button id="rotate-right" type="button">↻ Girar para a direita</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title">
+    <form method="dialog" class="dialog-card">
+      <h2 id="confirm-title">Confirmar ação</h2>
+      <p id="confirm-message"></p>
+      <div class="dialog-actions">
+        <button value="cancel">Cancelar</button>
+        <button id="confirm-move" value="confirm" class="primary">Mover fotos</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="folder-dialog" aria-labelledby="folder-dialog-title">
+    <form method="dialog" class="dialog-card">
+      <h2 id="folder-dialog-title">Gerenciar pasta</h2>
+      <label for="folder-name-input">Nome</label>
+      <input id="folder-name-input" type="text" autocomplete="off">
+      <label id="folder-parent-label" for="folder-parent-select">Pasta pai</label>
+      <select id="folder-parent-select"></select>
+      <div class="dialog-actions">
+        <button value="cancel">Cancelar</button>
+        <button id="folder-submit" value="confirm" class="primary">Salvar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
