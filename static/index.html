@@ -27,11 +27,19 @@
         <option value="dated">Com data</option>
         <option value="undated">Sem data</option>
       </select>
-      <label for="album-filter">Álbum temático manual</label>
+      <label for="album-filter">Álbum</label>
       <select id="album-filter">
         <option value="">Todos os álbuns</option>
       </select>
-      <p class="filter-help">Mostra somente fotos movidas para `02-Albuns-tematicos`.</p>
+      <p class="filter-help">Mostra fotos associadas ao álbum selecionado.</p>
+      <section class="albums-panel" aria-labelledby="albums-title">
+        <div class="section-heading">
+          <h2 id="albums-title">Álbuns</h2>
+          <button id="create-album-button" type="button">Criar álbum</button>
+        </div>
+        <ul id="album-list" class="album-list"></ul>
+        <button id="undo-album-button" type="button">Desfazer alteração de álbum</button>
+      </section>
       <section class="folder-filter" aria-labelledby="folder-filter-title">
         <h2 id="folder-filter-title">Pasta selecionada</h2>
         <p id="folder-status">Todas as pastas</p>
@@ -55,12 +63,14 @@
           <button id="select-page" type="button">Selecionar página</button>
         </div>
         <div class="move-controls">
-          <label for="album-input">Mover para álbum</label>
-          <input id="album-input" list="album-options" placeholder="ex.: Família">
-          <datalist id="album-options"></datalist>
-          <button id="move-button" type="button" disabled>Reclassificar</button>
+          <label for="album-target">Adicionar seleção ao álbum</label>
+          <select id="album-target">
+            <option value="">Selecione um álbum</option>
+          </select>
+          <button id="add-album-button" type="button" disabled>Adicionar fotos</button>
+          <button id="remove-album-button" type="button" disabled>Remover do álbum</button>
           <button id="delete-button" type="button" class="danger" disabled>Excluir</button>
-          <button id="undo-button" type="button">Desfazer última</button>
+          <button id="undo-button" type="button">Desfazer arquivo</button>
         </div>
       </div>
       <ul id="photo-grid" class="photo-grid" aria-live="polite"></ul>
@@ -92,6 +102,7 @@
       <div class="preview-navigation" aria-label="Navegação entre fotos">
         <button id="previous-photo" type="button">← Anterior</button>
         <button id="preview-delete" type="button" class="danger">Excluir foto</button>
+        <button id="preview-album-cover" type="button" hidden>Usar como capa</button>
         <button id="next-photo" type="button">Próxima →</button>
       </div>
       <div class="rotation-controls" aria-label="Rotação da foto">
@@ -122,6 +133,19 @@
       <div class="dialog-actions">
         <button value="cancel">Cancelar</button>
         <button id="folder-submit" value="confirm" class="primary">Salvar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="album-dialog" aria-labelledby="album-dialog-title">
+    <form method="dialog" class="dialog-card">
+      <h2 id="album-dialog-title">Criar álbum</h2>
+      <label for="album-name-input">Nome do álbum</label>
+      <input id="album-name-input" type="text" maxlength="120" autocomplete="off">
+      <p id="album-dialog-help">As fotos selecionadas serão associadas ao álbum. Os arquivos não serão movidos.</p>
+      <div class="dialog-actions">
+        <button value="cancel">Cancelar</button>
+        <button id="album-submit" value="confirm" class="primary">Criar álbum</button>
       </div>
     </form>
   </dialog>

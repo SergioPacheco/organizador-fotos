@@ -45,6 +45,13 @@ def safe_album(value: str) -> str:
     return value[:120]
 
 
+def safe_album_title(value: str) -> str:
+    title = re.sub(r"[\\x00-\\x1f\\x7f]", "", str(value)).strip()
+    if not title:
+        raise ValueError("título do álbum inválido")
+    return title[:120]
+
+
 def escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
@@ -120,6 +127,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_photos(urllib.parse.parse_qs(parsed.query))
         if parsed.path == "/api/albums":
             return self.api_albums()
+        if parsed.path.startswith("/api/albums/"):
+            return self.api_album_detail(parsed.path.removeprefix("/api/albums/"))
         if parsed.path == "/api/folders":
             return self.api_folders()
         if parsed.path == "/api/stats":
@@ -130,8 +139,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            if self.path == "/api/move":
-                return self.api_move(self.read_json())
+            if self.path == "/api/albums":
+                return self.api_album_create(self.read_json())
+            if self.path == "/api/albums/undo":
+                return self.api_album_undo()
+            if self.path.startswith("/api/albums/") and self.path.endswith("/photos"):
+                album_id = self.path.removeprefix("/api/albums/").removesuffix("/photos").strip("/")
+                return self.api_album_add_photos(album_id, self.read_json())
             if self.path == "/api/delete":
                 return self.api_delete(self.read_json())
             if self.path == "/api/rotate":
@@ -152,6 +166,37 @@ class Handler(BaseHTTPRequestHandler):
                     init_db(db)
                     count = scan(db)
                 return self.send_json({"indexed": count})
+        except (ValueError, FileNotFoundError) as error:
+            return self.send_json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+        except Exception as error:
+            return self.send_json({"error": f"erro interno: {error}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+        self.send_json({"error": "não encontrado"}, HTTPStatus.NOT_FOUND)
+
+    def do_PATCH(self):
+        try:
+            if self.path.startswith("/api/albums/") and self.path.endswith("/photos/order"):
+                album_id = self.path.removeprefix("/api/albums/").removesuffix("/photos/order").strip("/")
+                return self.api_album_reorder(album_id, self.read_json())
+            if self.path.startswith("/api/albums/") and self.path.endswith("/cover"):
+                album_id = self.path.removeprefix("/api/albums/").removesuffix("/cover").strip("/")
+                return self.api_album_cover(album_id, self.read_json())
+            if self.path.startswith("/api/albums/"):
+                album_id = self.path.removeprefix("/api/albums/").strip("/")
+                return self.api_album_update(album_id, self.read_json())
+        except (ValueError, FileNotFoundError) as error:
+            return self.send_json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+        except Exception as error:
+            return self.send_json({"error": f"erro interno: {error}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+        self.send_json({"error": "não encontrado"}, HTTPStatus.NOT_FOUND)
+
+    def do_DELETE(self):
+        try:
+            if self.path.startswith("/api/albums/") and self.path.endswith("/photos"):
+                album_id = self.path.removeprefix("/api/albums/").removesuffix("/photos").strip("/")
+                return self.api_album_remove_photos(album_id, self.read_json())
+            if self.path.startswith("/api/albums/"):
+                album_id = self.path.removeprefix("/api/albums/").strip("/")
+                return self.api_album_delete(album_id)
         except (ValueError, FileNotFoundError) as error:
             return self.send_json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
         except Exception as error:
@@ -211,8 +256,16 @@ class Handler(BaseHTTPRequestHandler):
         elif status == "undated":
             clauses.append("capture_date IS NULL")
         if album:
-            clauses.append("path LIKE ? ESCAPE '\\'")
-            values.append(f"02-Albuns-tematicos/{escape_like(album)}/%")
+            try:
+                album_id = int(album)
+            except ValueError:
+                album_id = None
+            if album_id:
+                clauses.append("id IN (SELECT photo_id FROM album_photos WHERE album_id = ?)")
+                values.append(album_id)
+            else:
+                clauses.append("id IN (SELECT ap.photo_id FROM album_photos ap JOIN albums a ON a.id = ap.album_id WHERE a.title = ?)")
+                values.append(album)
         if folder:
             relative = Path(folder)
             if relative.is_absolute() or ".." in relative.parts:
@@ -227,15 +280,242 @@ class Handler(BaseHTTPRequestHandler):
             total = db.execute(f"SELECT COUNT(*) FROM photos {where}", values).fetchone()[0]
         self.send_json({"items": [row_data(row) for row in rows], "total": total, "offset": offset, "limit": limit})
 
+    def album_id(self, value):
+        try:
+            album_id = int(value)
+        except (TypeError, ValueError):
+            raise ValueError("álbum inválido")
+        if album_id <= 0:
+            raise ValueError("álbum inválido")
+        return album_id
+
+    def album_state(self, db, album_id):
+        album = db.execute("SELECT * FROM albums WHERE id = ?", (album_id,)).fetchone()
+        if not album:
+            return {"exists": False}
+        photos = db.execute("SELECT photo_id FROM album_photos WHERE album_id = ? ORDER BY position, photo_id", (album_id,)).fetchall()
+        return {
+            "exists": True,
+            "id": album["id"],
+            "title": album["title"],
+            "cover_photo_id": album["cover_photo_id"],
+            "created_at": album["created_at"],
+            "updated_at": album["updated_at"],
+            "photo_ids": [row[0] for row in photos],
+        }
+
+    def record_album_state(self, db, album_id, action_id):
+        state = self.album_state(db, album_id)
+        db.execute(
+            "INSERT INTO album_operations(action_id, album_id, state_json, created_at) VALUES (?, ?, ?, ?)",
+            (action_id, album_id, json.dumps(state, ensure_ascii=False), datetime.now().isoformat(timespec="seconds")),
+        )
+
+    def album_data(self, db, album):
+        count = db.execute(
+            "SELECT COUNT(*) FROM album_photos ap JOIN photos p ON p.id = ap.photo_id "
+            "WHERE ap.album_id = ? AND p.path NOT LIKE '99-Lixeira/%'",
+            (album["id"],),
+        ).fetchone()[0]
+        cover = None
+        if album["cover_photo_id"]:
+            cover = db.execute(
+                "SELECT p.* FROM photos p JOIN album_photos ap ON ap.photo_id = p.id "
+                "WHERE ap.album_id = ? AND p.id = ? AND p.path NOT LIKE '99-Lixeira/%'",
+                (album["id"], album["cover_photo_id"]),
+            ).fetchone()
+        if not cover:
+            cover = db.execute(
+                "SELECT p.* FROM photos p JOIN album_photos ap ON ap.photo_id = p.id "
+                "WHERE ap.album_id = ? AND p.path NOT LIKE '99-Lixeira/%' ORDER BY ap.position LIMIT 1",
+                (album["id"],),
+            ).fetchone()
+        return {
+            "id": album["id"],
+            "title": album["title"],
+            "name": album["title"],
+            "count": count,
+            "cover_photo_id": cover["id"] if cover else None,
+            "cover_thumbnail": row_data(cover)["thumbnail"] if cover else None,
+            "created_at": album["created_at"],
+            "updated_at": album["updated_at"],
+        }
+
     def api_albums(self):
-        base = ROOT / "02-Albuns-tematicos"
-        albums = []
-        if base.exists():
-            with connection() as db:
-                for directory in sorted(p for p in base.iterdir() if p.is_dir()):
-                    count = db.execute("SELECT COUNT(*) FROM photos WHERE path LIKE ?", (f"02-Albuns-tematicos/{directory.name}/%",)).fetchone()[0]
-                    albums.append({"name": directory.name, "count": count})
-        self.send_json(albums)
+        with connection() as db:
+            albums = db.execute("SELECT * FROM albums ORDER BY title COLLATE NOCASE").fetchall()
+            self.send_json([self.album_data(db, album) for album in albums])
+
+    def api_album_detail(self, raw_id):
+        album_id = self.album_id(raw_id)
+        with connection() as db:
+            album = db.execute("SELECT * FROM albums WHERE id = ?", (album_id,)).fetchone()
+            if not album:
+                raise ValueError("álbum não encontrado")
+            photos = db.execute(
+                "SELECT p.* FROM photos p JOIN album_photos ap ON ap.photo_id = p.id "
+                "WHERE ap.album_id = ? AND p.path NOT LIKE '99-Lixeira/%' ORDER BY ap.position, p.id",
+                (album_id,),
+            ).fetchall()
+            self.send_json({"album": self.album_data(db, album), "items": [row_data(photo) for photo in photos]})
+
+    def api_album_create(self, payload):
+        title = safe_album_title(payload.get("title", ""))
+        photo_ids = [int(value) for value in payload.get("photo_ids", [])]
+        action_id = uuid.uuid4().hex
+        now = datetime.now().isoformat(timespec="seconds")
+        with connection() as db:
+            if db.execute("SELECT 1 FROM albums WHERE title = ?", (title,)).fetchone():
+                raise ValueError("o álbum já existe")
+            db.execute("INSERT INTO albums(title, created_at, updated_at) VALUES (?, ?, ?)", (title, now, now))
+            album_id = db.execute("SELECT id FROM albums WHERE title = ?", (title,)).fetchone()[0]
+            db.execute("INSERT INTO album_operations(action_id, album_id, state_json, created_at) VALUES (?, ?, ?, ?)", (action_id, album_id, json.dumps({"exists": False, "id": album_id}), now))
+            self.add_album_photos(db, album_id, photo_ids, now)
+            self.update_album_timestamp(db, album_id, now)
+            album = db.execute("SELECT * FROM albums WHERE id = ?", (album_id,)).fetchone()
+            db.commit()
+            self.send_json({"album": self.album_data(db, album), "action_id": action_id})
+
+    def add_album_photos(self, db, album_id, photo_ids, now):
+        existing = {row[0] for row in db.execute("SELECT photo_id FROM album_photos WHERE album_id = ?", (album_id,)).fetchall()}
+        position = db.execute("SELECT COALESCE(MAX(position), -1) FROM album_photos WHERE album_id = ?", (album_id,)).fetchone()[0] + 1
+        for photo_id in dict.fromkeys(photo_ids):
+            if photo_id in existing:
+                continue
+            photo = db.execute("SELECT id FROM photos WHERE id = ? AND path NOT LIKE '99-Lixeira/%'", (photo_id,)).fetchone()
+            if not photo:
+                continue
+            db.execute("INSERT INTO album_photos(album_id, photo_id, position, added_at) VALUES (?, ?, ?, ?)", (album_id, photo_id, position, now))
+            position += 1
+
+    def update_album_timestamp(self, db, album_id, timestamp):
+        db.execute("UPDATE albums SET updated_at = ? WHERE id = ?", (timestamp, album_id))
+
+    def api_album_add_photos(self, raw_id, payload):
+        album_id = self.album_id(raw_id)
+        photo_ids = [int(value) for value in payload.get("photo_ids", [])]
+        action_id = uuid.uuid4().hex
+        now = datetime.now().isoformat(timespec="seconds")
+        with connection() as db:
+            if not db.execute("SELECT 1 FROM albums WHERE id = ?", (album_id,)).fetchone():
+                raise ValueError("álbum não encontrado")
+            self.record_album_state(db, album_id, action_id)
+            self.add_album_photos(db, album_id, photo_ids, now)
+            self.update_album_timestamp(db, album_id, now)
+            db.commit()
+            self.send_json({"added": photo_ids, "action_id": action_id})
+
+    def api_album_remove_photos(self, raw_id, payload):
+        album_id = self.album_id(raw_id)
+        photo_ids = [int(value) for value in payload.get("photo_ids", [])]
+        action_id = uuid.uuid4().hex
+        now = datetime.now().isoformat(timespec="seconds")
+        with connection() as db:
+            album = db.execute("SELECT * FROM albums WHERE id = ?", (album_id,)).fetchone()
+            if not album:
+                raise ValueError("álbum não encontrado")
+            self.record_album_state(db, album_id, action_id)
+            db.executemany("DELETE FROM album_photos WHERE album_id = ? AND photo_id = ?", ((album_id, photo_id) for photo_id in photo_ids))
+            remaining = db.execute("SELECT photo_id FROM album_photos WHERE album_id = ? ORDER BY position LIMIT 1", (album_id,)).fetchone()
+            if album["cover_photo_id"] in photo_ids:
+                db.execute("UPDATE albums SET cover_photo_id = ? WHERE id = ?", (remaining[0] if remaining else None, album_id))
+            self.update_album_timestamp(db, album_id, now)
+            db.commit()
+            self.send_json({"removed": photo_ids, "action_id": action_id})
+
+    def api_album_update(self, raw_id, payload):
+        album_id = self.album_id(raw_id)
+        title = safe_album_title(payload.get("title", ""))
+        action_id = uuid.uuid4().hex
+        now = datetime.now().isoformat(timespec="seconds")
+        with connection() as db:
+            if not db.execute("SELECT 1 FROM albums WHERE id = ?", (album_id,)).fetchone():
+                raise ValueError("álbum não encontrado")
+            if db.execute("SELECT 1 FROM albums WHERE title = ? AND id <> ?", (title, album_id)).fetchone():
+                raise ValueError("o álbum já existe")
+            self.record_album_state(db, album_id, action_id)
+            db.execute("UPDATE albums SET title = ?, updated_at = ? WHERE id = ?", (title, now, album_id))
+            db.commit()
+            self.send_json({"updated": True, "action_id": action_id})
+
+    def api_album_cover(self, raw_id, payload):
+        album_id = self.album_id(raw_id)
+        photo_id = int(payload.get("photo_id"))
+        action_id = uuid.uuid4().hex
+        now = datetime.now().isoformat(timespec="seconds")
+        with connection() as db:
+            if not db.execute("SELECT 1 FROM albums WHERE id = ?", (album_id,)).fetchone():
+                raise ValueError("álbum não encontrado")
+            if not db.execute("SELECT 1 FROM album_photos WHERE album_id = ? AND photo_id = ?", (album_id, photo_id)).fetchone():
+                raise ValueError("a foto não pertence ao álbum")
+            self.record_album_state(db, album_id, action_id)
+            db.execute("UPDATE albums SET cover_photo_id = ?, updated_at = ? WHERE id = ?", (photo_id, now, album_id))
+            db.commit()
+            self.send_json({"updated": True, "action_id": action_id})
+
+    def api_album_reorder(self, raw_id, payload):
+        album_id = self.album_id(raw_id)
+        photo_ids = [int(value) for value in payload.get("photo_ids", [])]
+        action_id = uuid.uuid4().hex
+        now = datetime.now().isoformat(timespec="seconds")
+        with connection() as db:
+            if not db.execute("SELECT 1 FROM albums WHERE id = ?", (album_id,)).fetchone():
+                raise ValueError("álbum não encontrado")
+            current = [row[0] for row in db.execute("SELECT photo_id FROM album_photos WHERE album_id = ? ORDER BY position, photo_id", (album_id,)).fetchall()]
+            if "photo_id" in payload:
+                photo_id = int(payload["photo_id"])
+                before_id = payload.get("before_id")
+                if photo_id not in current or (before_id is not None and int(before_id) not in current):
+                    raise ValueError("a foto não pertence ao álbum")
+                current.remove(photo_id)
+                if before_id is None:
+                    current.append(photo_id)
+                else:
+                    current.insert(current.index(int(before_id)), photo_id)
+            elif len(current) != len(photo_ids) or set(current) != set(photo_ids):
+                raise ValueError("a ordenação do álbum está desatualizada")
+            self.record_album_state(db, album_id, action_id)
+            for position, photo_id in enumerate(current):
+                db.execute("UPDATE album_photos SET position = ? WHERE album_id = ? AND photo_id = ?", (position, album_id, photo_id))
+            self.update_album_timestamp(db, album_id, now)
+            db.commit()
+            self.send_json({"updated": True, "action_id": action_id})
+
+    def api_album_delete(self, raw_id):
+        album_id = self.album_id(raw_id)
+        action_id = uuid.uuid4().hex
+        with connection() as db:
+            if not db.execute("SELECT 1 FROM albums WHERE id = ?", (album_id,)).fetchone():
+                raise ValueError("álbum não encontrado")
+            self.record_album_state(db, album_id, action_id)
+            db.execute("DELETE FROM album_photos WHERE album_id = ?", (album_id,))
+            db.execute("DELETE FROM albums WHERE id = ?", (album_id,))
+            db.commit()
+            self.send_json({"deleted": True, "action_id": action_id})
+
+    def restore_album_state(self, db, state):
+        album_id = state["id"]
+        db.execute("DELETE FROM album_photos WHERE album_id = ?", (album_id,))
+        db.execute("DELETE FROM albums WHERE id = ?", (album_id,))
+        if not state.get("exists"):
+            return
+        db.execute(
+            "INSERT INTO albums(id, title, cover_photo_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            (album_id, state["title"], state["cover_photo_id"], state["created_at"], state["updated_at"]),
+        )
+        now = datetime.now().isoformat(timespec="seconds")
+        for position, photo_id in enumerate(state["photo_ids"]):
+            db.execute("INSERT INTO album_photos(album_id, photo_id, position, added_at) VALUES (?, ?, ?, ?)", (album_id, photo_id, position, now))
+
+    def api_album_undo(self):
+        with connection() as db:
+            operation = db.execute("SELECT * FROM album_operations ORDER BY id DESC LIMIT 1").fetchone()
+            if not operation:
+                raise ValueError("nenhuma alteração de álbum para desfazer")
+            self.restore_album_state(db, json.loads(operation["state_json"]))
+            db.execute("DELETE FROM album_operations WHERE id = ?", (operation["id"],))
+            db.commit()
+            self.send_json({"undone": True, "album_id": operation["album_id"]})
 
     def api_folders(self):
         nodes = {"": {"name": "Pictures", "target": "", "count": 0, "children": {}}}
@@ -521,7 +801,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    from indexar import init_db
+    from indexar import init_db, migrate_legacy_albums
     APP.mkdir(parents=True, exist_ok=True)
     new_db = not DB.exists()
     with connection() as db:
@@ -529,6 +809,9 @@ def main():
         if new_db:
             from indexar import scan
             scan(db)
+        else:
+            migrate_legacy_albums(db)
+            db.commit()
     port = int(os.environ.get("PORT", "8765"))
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     print(f"Organizador de fotos: http://127.0.0.1:{port}")

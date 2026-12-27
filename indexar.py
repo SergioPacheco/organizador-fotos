@@ -79,10 +79,61 @@ def init_db(connection):
             degrees INTEGER NOT NULL,
             created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS albums (
+            id INTEGER PRIMARY KEY,
+            title TEXT NOT NULL UNIQUE,
+            cover_photo_id INTEGER,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS album_photos (
+            album_id INTEGER NOT NULL,
+            photo_id INTEGER NOT NULL,
+            position INTEGER NOT NULL,
+            added_at TEXT NOT NULL,
+            PRIMARY KEY (album_id, photo_id)
+        );
+        CREATE TABLE IF NOT EXISTS album_operations (
+            id INTEGER PRIMARY KEY,
+            action_id TEXT NOT NULL,
+            album_id INTEGER NOT NULL,
+            state_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_album_photos_album ON album_photos(album_id, position);
+        CREATE INDEX IF NOT EXISTS idx_album_photos_photo ON album_photos(photo_id);
     """)
     operation_columns = {row[1] for row in connection.execute("PRAGMA table_info(operations)")}
     if "action_id" not in operation_columns:
         connection.execute("ALTER TABLE operations ADD COLUMN action_id TEXT")
+
+
+def migrate_legacy_albums(connection):
+    root = ROOT / "02-Albuns-tematicos"
+    if not root.is_dir():
+        return
+    now = datetime.now().isoformat(timespec="seconds")
+    for directory in sorted(path for path in root.iterdir() if path.is_dir()):
+        title = directory.name
+        connection.execute(
+            "INSERT INTO albums(title, created_at, updated_at) VALUES (?, ?, ?) ON CONFLICT(title) DO NOTHING",
+            (title, now, now),
+        )
+        album_id = connection.execute("SELECT id FROM albums WHERE title = ?", (title,)).fetchone()[0]
+        rows = connection.execute(
+            "SELECT id FROM photos WHERE path LIKE ? AND path NOT LIKE '99-Lixeira/%' ORDER BY capture_date, path",
+            (f"02-Albuns-tematicos/{title}/%",),
+        ).fetchall()
+        for position, row in enumerate(rows):
+            connection.execute(
+                "INSERT OR IGNORE INTO album_photos(album_id, photo_id, position, added_at) VALUES (?, ?, ?, ?)",
+                (album_id, row[0], position, now),
+            )
+        if rows:
+            connection.execute(
+                "UPDATE albums SET cover_photo_id = COALESCE(cover_photo_id, ?), updated_at = ? WHERE id = ?",
+                (rows[0][0], now, album_id),
+            )
 
 
 def scan(connection):
@@ -126,6 +177,8 @@ def scan(connection):
         indexed += 1
     placeholders = ",".join("?" * len(seen)) if seen else "''"
     connection.execute(f"DELETE FROM photos WHERE path NOT IN ({placeholders}) AND path NOT LIKE '99-Lixeira/%'", tuple(seen))
+    connection.commit()
+    migrate_legacy_albums(connection)
     connection.commit()
     return indexed
 
