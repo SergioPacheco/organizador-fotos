@@ -51,6 +51,7 @@ def init_db(connection):
         CREATE TABLE IF NOT EXISTS photos (
             id INTEGER PRIMARY KEY,
             path TEXT NOT NULL UNIQUE,
+            file_id TEXT,
             original_path TEXT NOT NULL,
             filename TEXT NOT NULL,
             capture_date TEXT,
@@ -103,6 +104,10 @@ def init_db(connection):
         CREATE INDEX IF NOT EXISTS idx_album_photos_album ON album_photos(album_id, position);
         CREATE INDEX IF NOT EXISTS idx_album_photos_photo ON album_photos(photo_id);
     """)
+    photo_columns = {row[1] for row in connection.execute("PRAGMA table_info(photos)")}
+    if "file_id" not in photo_columns:
+        connection.execute("ALTER TABLE photos ADD COLUMN file_id TEXT")
+    connection.execute("CREATE INDEX IF NOT EXISTS idx_photos_file_id ON photos(file_id)")
     operation_columns = {row[1] for row in connection.execute("PRAGMA table_info(operations)")}
     if "action_id" not in operation_columns:
         connection.execute("ALTER TABLE operations ADD COLUMN action_id TEXT")
@@ -158,25 +163,26 @@ def scan(connection):
                 latitude, longitude = gps_value(exif)
         except Exception:
             pass
-        row = connection.execute("SELECT original_path FROM photos WHERE path = ?", (relative,)).fetchone()
-        original = row[0] if row else relative
-        connection.execute("""
-            INSERT INTO photos(path, original_path, filename, capture_date, gps_lat, gps_lon, width, height, size, mtime, indexed_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(path) DO UPDATE SET
-                filename=excluded.filename,
-                capture_date=excluded.capture_date,
-                gps_lat=excluded.gps_lat,
-                gps_lon=excluded.gps_lon,
-                width=excluded.width,
-                height=excluded.height,
-                size=excluded.size,
-                mtime=excluded.mtime,
-                indexed_at=excluded.indexed_at
-        """, (relative, original, path.name, date, latitude, longitude, width, height, stat.st_size, stat.st_mtime, now))
+        file_id = f"{stat.st_dev}:{stat.st_ino}"
+        row = connection.execute(
+            "SELECT id, path, original_path FROM photos WHERE path = ? OR file_id = ? ORDER BY CASE WHEN path = ? THEN 0 ELSE 1 END LIMIT 1",
+            (relative, file_id, relative),
+        ).fetchone()
+        if row:
+            connection.execute("""
+                UPDATE photos SET path = ?, file_id = ?, filename = ?, capture_date = ?, gps_lat = ?, gps_lon = ?, width = ?, height = ?, size = ?, mtime = ?, indexed_at = ?
+                WHERE id = ?
+            """, (relative, file_id, path.name, date, latitude, longitude, width, height, stat.st_size, stat.st_mtime, now, row[0]))
+        else:
+            connection.execute("""
+                INSERT INTO photos(path, file_id, original_path, filename, capture_date, gps_lat, gps_lon, width, height, size, mtime, indexed_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (relative, file_id, relative, path.name, date, latitude, longitude, width, height, stat.st_size, stat.st_mtime, now))
         indexed += 1
     placeholders = ",".join("?" * len(seen)) if seen else "''"
     connection.execute(f"DELETE FROM photos WHERE path NOT IN ({placeholders}) AND path NOT LIKE '99-Lixeira/%'", tuple(seen))
+    connection.execute("DELETE FROM album_photos WHERE photo_id NOT IN (SELECT id FROM photos)")
+    connection.execute("UPDATE albums SET cover_photo_id = NULL WHERE cover_photo_id NOT IN (SELECT id FROM photos)")
     connection.commit()
     migrate_legacy_albums(connection)
     connection.commit()
