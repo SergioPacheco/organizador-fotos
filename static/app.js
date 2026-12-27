@@ -250,7 +250,7 @@ async function loadFolders() {
   folderList.replaceChildren();
   state.folderTargets = [];
   collectFolderTargets(tree.children);
-  renderFolderTree(tree.children, folderList, true);
+  renderFolderTree(tree.children, folderList);
 }
 
 function collectFolderTargets(nodes) {
@@ -260,11 +260,10 @@ function collectFolderTargets(nodes) {
   });
 }
 
-function renderFolderTree(nodes, parent, topLevel = false) {
+function renderFolderTree(nodes, parent) {
   nodes.forEach((folder) => {
     const item = document.createElement('li');
     const details = document.createElement('details');
-    details.open = topLevel;
     const summary = document.createElement('summary');
     summary.textContent = `${folder.name} (${folder.count.toLocaleString('pt-BR')})`;
     details.append(summary);
@@ -289,7 +288,14 @@ function renderFolderTree(nodes, parent, topLevel = false) {
     if (folder.children.length) {
       const children = document.createElement('ul');
       children.className = 'folder-tree-children';
-      renderFolderTree(folder.children, children);
+      children.hidden = true;
+      details.addEventListener('toggle', () => {
+        if (details.open && !children.dataset.rendered) {
+          renderFolderTree(folder.children, children);
+          children.dataset.rendered = 'true';
+        }
+        children.hidden = !details.open;
+      });
       details.append(children);
     }
     item.append(details);
